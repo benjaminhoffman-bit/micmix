@@ -207,6 +207,27 @@ class Mac(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "isn't running"):
                 mac.Loopback("Spotify.app")
 
+    def test_voice_processing_devices_dont_count(self):
+        import mac
+        devices = {101: ("Mic", "mic", [10], []), 102: ("Speakers", "spk", [], [20])}  # (1 is the system)
+
+        def prop(obj, selector, kind=None, scope=None, qualifier=None):
+            if obj == mac.SYSTEM:
+                return list(devices)
+            name, uid, ins, outs = devices[obj]
+            return {"lnam": name, "uid ": uid, "hidn": 0,
+                    "stm#": ins if scope == mac.INPUT else outs}[selector]
+        with mock.patch.object(mac, "prop", prop):
+            calm = (mac.devices("waveIn"), mac.devices("waveOut"))
+            self.assertEqual(calm, (["Mic"], ["Speakers"]))
+            mac.QUIET.append(mac.snapshot())  # voice processing starts: its device, and an echo input on the speakers
+            devices[103], devices[102] = ("VPAUAggregateAudioDevice-0x1", "vp", [30], [31]), ("Speakers", "spk", [21], [20])
+            try:
+                self.assertEqual((mac.devices("waveIn"), mac.devices("waveOut")), calm)  # nothing to start again for
+            finally:
+                mac.QUIET.clear()
+            self.assertEqual(mac.devices("waveIn"), ["Mic", "Speakers", "VPAUAggregateAudioDevice-0x1"])  # (its end)
+
     def test_decodes_a_mac_sound(self):
         pcm = audio.decode("/System/Library/Sounds/Glass.aiff")  # on every Mac
         self.assertEqual(len(pcm) % 4, 0)

@@ -163,15 +163,31 @@ def cfstring(ref, release: bool = True) -> str:
     return out.value.decode(errors="replace")
 
 
+QUIET: list = []  # the devices and inputs there were just before each running voice processing started
+
+
+def snapshot() -> tuple[set, set]:
+    """Every device, and every device's inputs, there is now."""
+    devs = set(prop(SYSTEM, "dev#", list) or [])
+    return devs, {s for d in devs for s in prop(d, "stm#", list, INPUT) or []}
+
+
 def all_devices(io: str) -> list[tuple[int, str, str]]:
     """(id, name, uid) of every input ("waveIn") or output ("waveOut") device, in Core Audio's order. Leaves out
-    hidden devices and the ones MicMix and macOS's voice processing make for themselves, which come and go as the
-    sound starts and stops (the window would take that for a device plugged in, and start the sound again)."""
+    hidden devices and the ones MicMix makes for itself. While voice processing (voice isolation) runs, macOS adds,
+    for this process only, a device of its own and an echo-cancelling input to every output; what appeared after it
+    started is left out too (the window would take it for a device plugged in, start the sound again, and so stop
+    and start voice processing over and over)."""
     found, scope = [], INPUT if io == "waveIn" else OUTPUT
+    before = QUIET[0] if QUIET else None
     for dev in prop(SYSTEM, "dev#", list) or []:
+        if before and dev not in before[0]:
+            continue
         name, uid = prop(dev, "lnam", str) or f"Device {dev}", prop(dev, "uid ", str) or ""
-        if (prop(dev, "stm#", list, scope) and not prop(dev, "hidn") and not uid.startswith(ME)
-                and not name.startswith("CADefaultDeviceAggregate")):
+        streams = prop(dev, "stm#", list, scope) or []
+        if before and scope == INPUT:
+            streams = [s for s in streams if s in before[1]]
+        if streams and not prop(dev, "hidn") and not uid.startswith(ME):
             found.append((dev, name, uid))
     return found
 
@@ -677,7 +693,8 @@ class VoiceMic:
         found = all_devices("waveIn")
         if dev >= len(found):
             raise OSError("the mic is gone")
-        self.unit, self.ready, self.part = c_void_p(), queue.Queue(), bytearray()
+        self.unit, self.ready, self.part, self.before = c_void_p(), queue.Queue(), bytearray(), snapshot()
+        QUIET.append(self.before)  # before voice processing makes its devices: see all_devices()
         self.room = ctypes.create_string_buffer(8192 * CHANNELS * 2)  # what one callback may ask for, at most
         self.list = AudioBufferList(1, (AudioBuffer * 1)(AudioBuffer(CHANNELS, 0, ctypes.addressof(self.room))))
         self.render = RENDER(self.arrived)
@@ -734,6 +751,8 @@ class VoiceMic:
             at.AudioUnitUninitialize(self.unit)
             at.AudioComponentInstanceDispose(self.unit)
             self.unit = c_void_p()
+        if self.before in QUIET:  # its devices are gone with it
+            QUIET.remove(self.before)
 
 
 def mic_mode() -> int:

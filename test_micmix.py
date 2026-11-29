@@ -27,6 +27,17 @@ class Mixing(unittest.TestCase):
         self.assertEqual(audio.mix((voice, 1, 1), (music, 0, 0)), voice)
         self.assertEqual(array("h", audio.mix((voice, 0.5, 0.5))).tolist(), [15000, -15000, 500, 0])
 
+    def test_level_brings_sounds_to_one_loudness(self):
+        rms = lambda pcm: (sum(s * s for s in array("h", pcm)) / (len(pcm) // 2)) ** 0.5  # noqa: E731
+        quiet, blaring = block(*[1000, -1000] * 500), block(*[32767, -32768] * 500)
+        for pcm in (quiet, blaring):
+            self.assertAlmostEqual(rms(audio.level(pcm)), audio.LEVEL_RMS, delta=2)
+        spiky = audio.level(block(30000, *[400, -400] * 500))  # its peak holds it back: never past full scale
+        self.assertEqual(max(array("h", spiky)), 32767)
+        self.assertLess(rms(spiky), audio.LEVEL_RMS)
+        for same in (b"", bytes(400), block(*[100, -100] * 50), bytes(audio.LEVEL_MOST + 4)):  # silence; a song
+            self.assertIs(audio.level(same), same)
+
     def test_mix_fades_across_the_block(self):
         flat = block(*[16384] * 8)  # 4 stereo frames: the gain steps once per frame
         self.assertEqual(array("h", audio.mix((flat, 1.0, 0.0))).tolist(),

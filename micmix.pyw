@@ -231,7 +231,7 @@ def work_area(x: int, y: int) -> w.RECT:
 WINDOW, CARD, STROKE, FIELD, HOVER, RAIL = "#050505", "#121212", "#222222", "#1a1a1a", "#262626", "#333333"
 TEXT, TEXT2, TEXT3, NEON = "#e0e0e0", "#9a9a9a", "#808080", "#39ff14"
 ASSETS = HERE / "assets"
-ICONS = {"Microphone": "", "Music from": "", "Send to": ""}  # Segoe Fluent Icons / MDL2 Assets
+ICONS = {"Hear sounds on": "", "Microphone": "", "Music from": "", "Send to": ""}  # Segoe Fluent Icons / MDL2 Assets
 K = 1.0  # screen pixels per 96-DPI pixel, set by theme(); fonts are in points and scale by themselves
 
 
@@ -332,6 +332,7 @@ def theme(root: tk.Tk) -> str:
                  ("font", (text, 10))):
         root.option_add(f"*TCombobox*Listbox.{k}", v)  # the drop-down list is a classic widget
     root.option_add("*TCombobox.font", (text, 10))  # the field in the list's font
+    root.option_add("*TEntry.font", (text, 10))
     s = ttk.Style(root)
     s.theme_use("clam")
     s.configure(".", background=CARD, foreground=TEXT, bordercolor=STROKE, selectforeground=TEXT, font=(text, 10))
@@ -346,6 +347,9 @@ def theme(root: tk.Tk) -> str:
     s.configure("TCombobox", arrowcolor=TEXT2, arrowsize=px(9), padding=px(9, 5, 4, 5))
     s.map("TCombobox", bordercolor=[("focus", lit)], **dict.fromkeys(
         ("fieldbackground", "background", "lightcolor", "darkcolor", "selectbackground"), [("hover", HOVER), ("", FIELD)]))
+    s.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT, bordercolor=STROKE,
+                lightcolor=FIELD, darkcolor=FIELD, selectbackground=lit, selectforeground=WINDOW, padding=px(8, 4))
+    s.map("TEntry", bordercolor=[("focus", lit)])
     s.configure("TButton", background=FIELD, foreground=TEXT, bordercolor=STROKE, lightcolor=FIELD, darkcolor=FIELD,
                 focuscolor=FIELD, padding=px(12, 6), font=(text, 10))
     s.map("TButton", background=[("pressed", RAIL), ("active", HOVER)], lightcolor=[("active", HOVER)],
@@ -411,6 +415,7 @@ class App(tk.Tk):
         saved = load()
         self.shared, self.engine, self.hotkeys, self.dialog = audio.shared_state(), None, None, None
         self.keys: dict[str, list] = saved.get("keys", {})
+        self.recent: list[str] = [n for n in saved.get("recent", []) if isinstance(n, str)]
         self.pressed, self.cache, self.key_labels, self.note = queue.Queue(), {}, {}, ("", 0.0)
         self.last_fade, self.tray_tip, self.closed, self.ticks = 0.25, bool(saved.get("tray_tip")), False, 0
         self.pop, self.pop_closed = None, 0.0  # the tray's pop-up panel, and when it last closed
@@ -425,6 +430,9 @@ class App(tk.Tk):
         self.mic = self.picker(grid, 0, "Microphone", mics, saved.get("mic"), DEFAULT)
         self.music = self.picker(grid, 1, "Music from", sources, saved.get("music"), OFF)
         self.out = self.picker(grid, 2, "Send to", lambda: audio.devices("waveOut"), saved.get("out"), cable)
+        ears = lambda: [OFF, DEFAULT, *(d for d in audio.devices("waveOut") if not audio.is_cable(d))]  # noqa: E731
+        self.hear = self.picker(grid, 3, "Hear sounds on", ears,  # once a tick box: True is the default device
+                                OFF if saved.get("hear") is False else saved.get("hear"), DEFAULT)
 
         fader = card(self, px(16))
         fader.columnconfigure(2, weight=1)
@@ -461,13 +469,17 @@ class App(tk.Tk):
                   style="Fluent.Horizontal.TScale").grid(row=0, column=1, sticky="ew", padx=px(12))
         self.volume_label = ttk.Label(board, style="Value.TLabel", width=4)
         self.volume_label.grid(row=0, column=2, sticky="w")
-        self.hear = tk.BooleanVar(value=bool(saved.get("hear", True)))
-        ttk.Checkbutton(board, text="Hear them too", variable=self.hear, command=self.restart).grid(
-            row=0, column=3, sticky="e", padx=(px(12), 0))
+        ttk.Label(board, text="Find", style="Dim.TLabel").grid(row=1, column=0, sticky="w")
+        self.find = tk.StringVar()  # type to narrow the pads; Enter plays the first one, Esc clears
+        self.find.trace_add("write", lambda *_: self.draw_pads())
+        find = ttk.Entry(board, textvariable=self.find)
+        find.grid(row=1, column=1, columnspan=3, sticky="ew", padx=(px(12), 0), pady=px(2, 6))
+        find.bind("<Return>", lambda e: self.shown_sounds[1] and self.play(self.shown_sounds[1][0]))
+        find.bind("<Escape>", lambda e: self.find.set(""))
         self.pad_box, self.pads = scroller(board, px(270))  # about four rows of pads, then it scrolls
-        self.pad_box.grid(row=1, column=0, columnspan=4, sticky="ew", pady=px(4))
+        self.pad_box.grid(row=2, column=0, columnspan=4, sticky="ew", pady=px(4))
         tools = tk.Frame(board, bg=CARD)
-        tools.grid(row=2, column=0, columnspan=4, sticky="ew", pady=px(6, 10))
+        tools.grid(row=3, column=0, columnspan=4, sticky="ew", pady=px(6, 10))
         for text, command in (("Add sounds…", self.add_sounds), ("Open folder", self.open_folder),
                               ("Stop sounds", lambda: self.shared.clips.put(audio.STOP)), ("Keybinds…", self.keybinds)):
             ttk.Button(tools, text=text, command=command).pack(side="left", padx=(0, px(6)))
@@ -476,7 +488,7 @@ class App(tk.Tk):
         self.status.pack(fill="x", padx=px(2), pady=(px(6), 0))
         self.status.bind("<Configure>", lambda e: self.status.configure(wraplength=e.width))  # wrap at window width
 
-        self.shown_sounds: list[str] = []
+        self.shown_sounds: tuple = ("", [], [])  # the search, the pads it leaves, every sound
         self.bind("<Activate>", lambda e: e.widget is self and self.draw_pads())  # files dropped in the folder
         self.bind("<Configure>", lambda e: e.widget is self and self.fit_screen(e.height))
         self.protocol("WM_DELETE_WINDOW", self.hide)
@@ -556,7 +568,9 @@ class App(tk.Tk):
             music = audio.device_id("waveOut", music)
             if music == audio.WAVE_MAPPER:
                 music = audio.default_device("waveOut")  # loopback needs a real device, also checked against Send to
-        monitor = audio.default_device("waveOut") if self.hear.get() else None
+        monitor = audio.device_id("waveOut", self.hear.get())  # where you hear your own sounds (None: Off, or gone)
+        if monitor == audio.WAVE_MAPPER:
+            monitor = audio.default_device("waveOut")
         self.engine = None if out is None else audio.Engine(self.shared, mic, out, music, monitor, self.isolate.get())
         self.save()
 
@@ -601,7 +615,8 @@ class App(tk.Tk):
         ttk.Checkbutton(switches, text="Mute mic", variable=self.muted, command=self.set_mute).pack(side="left",
                                                                                                   padx=(0, px(16)))
         ttk.Checkbutton(switches, text="Voice isolation", variable=self.isolate, command=self.restart).pack(side="left")
-        if names := self.sound_names()[:8]:
+        every = self.sound_names()  # the ones you played last come first, then by name
+        if names := [*dict.fromkeys([*(n for n in self.recent if n in every), *every])][:8]:
             pads = card(body, px(10))
             for i, name in enumerate(names):
                 ttk.Button(pads, text=Path(name).stem, style="Pad.TButton", command=lambda n=name: self.play(n)).grid(
@@ -669,16 +684,18 @@ class App(tk.Tk):
         return []
 
     def draw_pads(self, force: bool = False) -> None:
-        names = self.sound_names()
-        if names == self.shown_sounds and not force and self.pads.winfo_children():
+        every, find = self.sound_names(), self.find.get().strip().lower()
+        names = [n for n in every if find in Path(n).stem.lower()]
+        if (find, names, every) == self.shown_sounds and not force and self.pads.winfo_children():
             return
-        self.shown_sounds = names
-        for gone in set(self.cache) - set(names):  # deleted or renamed: free its memory
+        self.shown_sounds = find, names, every
+        for gone in set(self.cache) - set(every):  # deleted or renamed: free its memory
             del self.cache[gone]
         for child in self.pads.winfo_children():
             child.destroy()
         if not names:
-            ttk.Label(self.pads, text="Add MP3, WAV or M4A files to play them into your mic.", style="Dim.TLabel").grid(
+            ttk.Label(self.pads, text="No sound has that in its name." if every else
+                      "Add MP3, WAV or M4A files to play them into your mic.", style="Dim.TLabel").grid(
                 row=0, column=0, columnspan=4, sticky="w", pady=px(4))  # across the columns, not widening one
         for i, name in enumerate(names):
             key = self.keys.get(f"sound:{name}")
@@ -696,6 +713,7 @@ class App(tk.Tk):
         except OSError:
             self.note = (f"Can't play {Path(name).stem}: the file is gone.", time.monotonic() + 6)
             return
+        self.recent = [name, *(n for n in self.recent if n != name)][:8]  # the tray panel's pads
         stamp = info.st_mtime_ns, info.st_size  # a file replaced under the same name gets decoded again
         if self.cache.get(name, (None,))[0] == stamp:
             self.shared.clips.put(self.cache[name][1])
@@ -703,7 +721,7 @@ class App(tk.Tk):
 
         def load_and_play() -> None:
             try:
-                pcm = audio.decode(str(SOUNDS / name))
+                pcm = audio.level(audio.decode(str(SOUNDS / name)))
             except (OSError, MemoryError) as e:
                 self.note = (f"Can't play {Path(name).stem}: {e or 'not enough memory'}.", time.monotonic() + 6)
                 return
@@ -884,7 +902,7 @@ class App(tk.Tk):
         data = {"mic": self.mic.get(), "music": self.music.get(), "out": self.out.get(),
                 "fade": round(self.fade.get(), 3), "gate": round(self.gate.get(), 1),
                 "board": round(self.volume.get(), 3), "hear": self.hear.get(), "isolate": self.isolate.get(),
-                "keys": self.keys, "tray_tip": self.tray_tip}
+                "keys": self.keys, "recent": self.recent, "tray_tip": self.tray_tip}
         with contextlib.suppress(OSError):  # written aside, then swapped in: a save cut short can't wipe it
             new = SETTINGS.with_suffix(".tmp")
             new.write_text(json.dumps(data, indent=1), encoding="utf-8")

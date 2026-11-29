@@ -325,6 +325,25 @@ def mix(*parts: tuple[bytes, float, float]) -> bytes:
     return array("h", [min(32767, max(-32768, t)) for t in total]).tobytes()
 
 
+LEVEL_RMS, LEVEL_FLOOR = 5200, 328  # the soundboard's common loudness (-16 dBFS RMS); under -40 dBFS doesn't count
+LEVEL_MOST = 30 * RATE * CHANNELS * 2  # bytes in 30 s: longer ones are songs, left as mastered
+
+
+def level(pcm: bytes) -> bytes:
+    """A sound at the soundboard's common loudness, so a quiet clip and a blaring one land alike. Never pushed past
+    full scale, so a quiet clip with one sharp peak stays quieter than the rest."""
+    # ponytail: plain RMS of the non-silent samples, in pure Python (~0.2 s per 10 s of sound, once, off the sound
+    # thread). Songs skip it. LUFS with a limiter if clips still land unevenly
+    if len(pcm) > LEVEL_MOST:
+        return pcm
+    a = array("h", pcm)
+    loud = [s * s for s in a if abs(s) > LEVEL_FLOOR]
+    if not loud:
+        return pcm
+    g = min(LEVEL_RMS / math.sqrt(sum(loud) / len(loud)), 32767 / max(max(a), -min(a)))
+    return array("h", [round(s * g) for s in a]).tobytes()
+
+
 class Gate:
     """Mutes the mic between words: opens at once when a block peaks above the threshold, stays open 200 ms after the
     voice drops, then fades out over 100 ms, so word endings aren't chopped."""
@@ -741,7 +760,8 @@ class Engine(threading.Thread):
                 lost = f"Live: your mic only. {e}." + (" It comes in once it runs." if isinstance(music_src, str) else "")
                 self.note(lost)
             if music and music_src == monitor_dev:  # music takes your headphones whole: it would carry the sounds
-                self.note("Live. Hear them too is off while Music from is your headphones.")  # into the mix twice
+                self.note("Live, but you can't hear your sounds: Hear sounds on is the device Music from takes. "
+                          "Pick another one there.")  # or the music would carry the sounds into the mix twice
             elif monitor_dev is not None and monitor_dev != out_dev:
                 with contextlib.suppress(OSError):  # hearing your own sounds is a nicety, never a reason to stop
                     monitor = Speaker(monitor_dev, "Your headphones")
